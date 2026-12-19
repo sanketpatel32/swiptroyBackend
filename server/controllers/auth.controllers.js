@@ -1,118 +1,53 @@
-import bcrypt from 'bcrypt';
-import users from '../models/user.model.js';
-import generateTokenAndSetCookie from '../utils/generateToken.js';
+import bcrypt from "bcrypt";
+import User from "../models/user.model.js";
+import generateTokenAndSetCookie from "../utils/generateToken.js";
 
-export const register = async (req, res) => {
-    try {
-        const { username, password } = req.body;
+function profile({ _id, username, profilePic, likes, stories, bookmarks }) {
+    return { _id, username, profilePic, likes, stories, bookmarks };
+}
 
-        // Check if the username already exists
-        const user = await users.findOne({ username });
-        if (user) {
-            return res.status(400).json({ error: "Username already exists" });
-        }
-
-        // Hash the password for security
-        const salt = await bcrypt.genSalt(10);
-        const hashedPassword = await bcrypt.hash(password, salt);
-
-        // Generate a profile picture URL
-        const profilePicImage = `https://avatar.iran.liara.run/username?username=${username}`;
-
-        // Create a new user object
-        const newUser = new users({
-            username,
-            password: hashedPassword,
-            profilePic: profilePicImage,
-        });
-
-        // Save the user in the database
-        await newUser.save();
-
-        // Generate JWT token and set cookie
-        generateTokenAndSetCookie(newUser._id, res);
-
-        // Send success response with user information
-        res.status(201).json({
-            _id: newUser._id,
-            username: newUser.username,
-            profilePic: newUser.profilePic,
-            likes: newUser.likes,           // Include the likes array
-            stories: newUser.stories,       // Include the stories array
-            bookmarks: newUser.bookmarks,   // Optionally include bookmarks if needed
-        });
-    } catch (error) {
-        // Handle errors
-        res.status(400).json({ error: `${error.message}` });
+export async function register(req, res, next) {
+    const { username, password } = req.body;
+    if (typeof username !== "string" || !username.trim() || typeof password !== "string"
+        || password.length < 6 || Buffer.byteLength(password) > 72) {
+        return res.status(400).json({ error: "Enter a username and a password of at least 6 characters (72 bytes maximum)." });
     }
-};
-
-// Controller function for user login
-export const login = async (req, res) => {
     try {
-        const { username, password } = req.body;
+        const user = await User.create({
+            username,
+            password: await bcrypt.hash(password, 10),
+            profilePic: `https://avatar.iran.liara.run/username?username=${encodeURIComponent(username)}`,
+        });
+        generateTokenAndSetCookie(user._id, res);
+        res.status(201).json(profile(user));
+    } catch (err) {
+        if (err.code === 11000) return res.status(400).json({ error: "Username already exists" });
+        next(err);
+    }
+}
 
-        // Find the user by username
-        const user = await users.findOne({ username });
-        const isPasswordCorrect = await bcrypt.compare(password, user?.password || "");
-
-        // Check if user exists and password is correct
-        if (!user || !isPasswordCorrect) {
+export async function login(req, res, next) {
+    const { username, password } = req.body;
+    try {
+        const user = typeof username === "string" && await User.findOne({ username });
+        if (!user || typeof password !== "string" || !await bcrypt.compare(password, user.password)) {
             return res.status(400).json({ error: "Invalid username or password" });
         }
-
-        // Generate JWT token and set cookie
         generateTokenAndSetCookie(user._id, res);
-
-        // Send success response with user information
-        res.status(200).json({
-            _id: user._id,
-            username: user.username,
-            profilePic: user.profilePic,
-            likes: user.likes,          // Include the likes array
-            stories: user.stories,      // Include the stories array
-            bookmarks: user.bookmarks,  // Optionally include bookmarks if needed
-        });
-    } catch (error) {
-        // Handle errors
-        res.status(500).json({ error: error })
+        res.json(profile(user));
+    } catch (err) {
+        next(err);
     }
-};
+}
 
-// Controller function for user logout
-export const logout = (req, res) => {
-    try {
-        // Clear JWT token cookie
-        res.cookie("jwt", "", { maxAge: 0 });
-        res.status(200).json({ message: "Logged out successfully" });
-    } catch (error) {
-        // Handle errors
-        console.log("Error in logout controller", error.message);
-        res.status(500).json({ error: "Internal Server Error" });
-    }
-};
+export function logout(req, res) {
+    res.clearCookie("jwt", { httpOnly: true, sameSite: "strict", secure: process.env.NODE_ENV !== "development" });
+    res.json({ message: "Logged out successfully" });
+}
 
-// Controller function to load user profile
-export const loadUser = async (req, res, next) => {
-    const { username } = req.params;
-    try {
-        // Find the user by username
-        const user = await users.findOne({ username });
-        if (user) {
-            // Send success response with user information
-            res.status(200).json({
-                _id: user._id,
-                username: user.username,
-                profilePic: user.profilePic,
-                likes: user.likes,         // Include the likes array
-                stories: user.stories,     // Include the stories array
-                bookmarks: user.bookmarks, // Optionally include bookmarks if needed
-            });
-        } else {
-            res.status(400).json("User does not exist");
-        }
-    } catch (error) {
-        // Handle errors
-        next(new Error("Error getting user"));
+export function loadUser(req, res) {
+    if (req.params.username && req.params.username !== req.user.username) {
+        return res.status(403).json({ error: "This profile is private" });
     }
-};
+    res.set("Cache-Control", "no-store").json(profile(req.user));
+}

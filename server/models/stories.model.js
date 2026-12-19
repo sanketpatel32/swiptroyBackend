@@ -46,7 +46,17 @@ const storySchema = new mongoose.Schema(
             type: String,
         },
     },
-    { timestamps: true }
+    {
+        timestamps: true,
+        toJSON: {
+            transform(doc, result) {
+                result.totalLikes = result.likes.length;
+                delete result.likes;
+                delete result.bookmarks;
+                return result;
+            },
+        },
+    }
 );
 
 const Story = mongoose.model("Story", storySchema);

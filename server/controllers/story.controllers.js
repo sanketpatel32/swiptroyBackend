@@ -1,137 +1,81 @@
-import User from "../models/user.model.js";
 import Story from "../models/stories.model.js";
 
-export const createStory = async (req, res, next) => {
+const categories = ["food", "health and fitness", "travel", "movie", "education"];
+
+function validSlides(slides) {
+    return Array.isArray(slides) && slides.length >= 3 && slides.length <= 6 &&
+        slides.every(slide => categories.includes(slide?.category) &&
+            ["heading", "description", "imageUrl"].every(key =>
+                typeof slide[key] === "string" && slide[key].trim()));
+}
+
+export async function createStory(req, res, next) {
+    const { slides } = req.body;
+    if (!validSlides(slides)) return res.status(400).json({ error: "Provide 3 to 6 complete slides" });
     try {
-        const { slides, addedBy } = req.body;
-        if (!slides || !addedBy) {
-            return res.status(400).json("Please provide all the required fields");
-        }
-        const story = new Story({ slides, addedBy });
-        await story.save();
+        const story = await Story.create({ slides, addedBy: req.user.id });
         res.status(201).json({ success: true, story });
-    } catch (error) {
-        next(new Error("Error creating story"));
+    } catch (err) {
+        next(err);
     }
-};
+}
 
-export const getStories = async (req, res, n) => {
-    const categories = [
-        "food",
-        "health and fitness",
-        "travel",
-        "movie",
-        "education",
-    ];
-    const { userId, category, catLimit, cat } = req.query;
-
-    let page = parseInt(req.query.page) || 1;
-    let limit = 4 * page;
-    let skip = 0;
-
+export async function updateStory(req, res, next) {
+    const { slides } = req.body;
+    if (!validSlides(slides)) return res.status(400).json({ error: "Provide 3 to 6 complete slides" });
     try {
-        let stories = [];
-
-        // ----------------------- GET MY STORIES -----------------------
-        if (userId) {
-            stories = await Story.find({ addedBy: userId })
-                .sort({ createdAt: -1 })
-                .skip(skip)
-                .limit(limit);
-        }
-
-        // ----------------------- GET ALL STORIES -----------------------
-        else if (category && category.toLowerCase() === "all") {
-            // GROUP STORIES BY CATEGORY
-            const groupedStories = {};
-
-            for (const c of categories) {
-                const categoryStories = await Story.find({
-                    slides: { $elemMatch: { category: c } },
-                })
-                    .sort({ createdAt: -1 })
-                    .skip(skip)
-                    .limit(cat === c ? catLimit : 4);
-
-                groupedStories[c] = categoryStories;
-            }
-
-            return res
-                .status(200)
-                .json({ success: true, stories: groupedStories, page });
-        }
-        // ----------------------- GET STORIES BY CATEGORY -----------------------
-        else {
-            stories = await Story.find({
-                slides: { $elemMatch: { category: category } },
-            })
-                .sort({ createdAt: -1 })
-                .skip(skip)
-                .limit(limit);
-            return res.status(200).json({ success: true, stories, page });
-        }
-
-        res.status(200).json({ success: true, stories, page });
-    } catch (error) {
-        next(new Error("Error getting stories"));
+        const story = await Story.findById(req.params.id);
+        if (!story) return res.status(404).json({ error: "Story not found" });
+        if (story.addedBy !== req.user.id) return res.status(403).json({ error: "Only the author can edit this story" });
+        story.slides = slides;
+        await story.save();
+        res.json({ success: true, story });
+    } catch (err) {
+        next(err);
     }
-};
+}
 
-export const getStoryById = async (req, res, next) => {
+function positiveInt(value) {
+    return typeof value === "string" && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
+}
+
+export async function getStories(req, res, next) {
+    const { userId, category = "all", catLimit = "4", cat, page = "1" } = req.query;
+    if (!positiveInt(page) || !positiveInt(catLimit) || typeof category !== "string" ||
+        (userId !== undefined && (typeof userId !== "string" || !/^[a-f\d]{24}$/i.test(userId)))) {
+        return res.status(400).json({ error: "Invalid feed parameters" });
+    }
+    const limit = Math.min(100, 4 * Number(page));
+    const feed = (filter, size) => Story.find(filter).sort({ createdAt: -1, _id: -1 }).limit(size);
     try {
-        const { storyId } = req.params;
-        const { userId } = req.query;
-
-        const story = await Story.findById(storyId);
-
-        if (!story) {
-            return res.status(404).json({ error: "Story not found" });
-        }
-
-        let totalLikes = story.likes.length;
-
+        let stories;
         if (userId) {
-            const user = await User.findById(userId);
-
-            if (user) {
-                const liked = user.likes.includes(storyId);
-                const bookmarked = user.bookmarks.includes(storyId);
-
-                return res.status(200).json({
-                    success: true,
-                    story,
-                    liked: liked,
-                    bookmarked: bookmarked,
-                    totalLikes,
-                });
+            stories = await feed({ addedBy: userId }, limit);
+        } else if (category.toLowerCase() === "all") {
+            stories = {};
+            for (const name of categories) {
+                stories[name] = await feed({ "slides.category": name }, cat === name ? Math.min(100, Number(catLimit)) : 4);
             }
         } else {
-            return res.status(200).json({ success: true, story, totalLikes });
+            stories = await feed({ "slides.category": category }, limit);
         }
-    } catch (error) {
-        console.log(error);
-        next(new Error("Error getting story"));
+        res.json({ success: true, stories, page: Number(page) });
+    } catch (err) {
+        next(err);
     }
-};
+}
 
-export const updateStory = async (req, res, next) => {
+export async function getStoryById(req, res, next) {
     try {
-        const { slides, addedBy } = req.body;
-
-        if (!slides || !addedBy) {
-            res.status(400).json("Please provide all the required fields");
+        const story = await Story.findById(req.params.storyId);
+        if (!story) return res.status(404).json({ error: "Story not found" });
+        const result = { success: true, story, totalLikes: story.likes.length };
+        if (req.user) {
+            result.liked = req.user.likes.includes(story.id);
+            result.bookmarked = req.user.bookmarks.includes(story.id);
         }
-        const story = await Story.findById(req.params.id);
-
-        if (!story) {
-            res.status(404).json({ error: "Story not found" });
-        }
-
-        story.slides = slides;
-        story.addedBy = addedBy;
-        await story.save();
-        res.status(200).json({ success: true, story });
-    } catch (error) {
-        next(new Error("Error updating story"));
+        res.json(result);
+    } catch (err) {
+        next(err);
     }
-};
+}

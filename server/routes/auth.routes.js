@@ -10,7 +10,7 @@ router.post("/login",login);
 router.post("/logout",logout);
 
 //routes after authentication
-router.get("/load/:username",protectRoute,loadUser);
+router.get("/load/:username?",protectRoute,loadUser);
 
 
 export default router;
